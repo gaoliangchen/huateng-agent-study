@@ -1,0 +1,16 @@
+# Run the server with the required API keys set first.
+GET http://127.0.0.1:8000/
+
+###
+GET http://127.0.0.1:8000/api/models
+
+###
+# Copy the id from the response into the stream URL below.
+POST http://127.0.0.1:8000/api/questions
+Content-Type: application/json
+
+{"provider":"deepseek","model":"deepseek-chat","prompt":"你好"}
+
+###
+GET http://127.0.0.1:8000/api/questions/REPLACE_WITH_ID/stream
+Accept: text/event-stream

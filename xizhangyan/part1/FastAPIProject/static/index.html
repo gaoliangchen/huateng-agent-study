@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>多模型问答</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color-scheme: light; }
+    body { max-width: 760px; margin: 3rem auto; padding: 0 1rem; background: #f5f7fa; color: #182333; }
+    main { background: white; border-radius: 12px; padding: 1.5rem; box-shadow: 0 2px 14px #1b35501a; }
+    h1 { margin-top: 0; }
+    label { display: block; margin: 1rem 0 .35rem; font-weight: 600; }
+    select, textarea { width: 100%; box-sizing: border-box; padding: .7rem; border: 1px solid #b2bdc9; border-radius: 6px; font: inherit; }
+    textarea { min-height: 110px; resize: vertical; }
+    button { padding: .7rem 1.1rem; margin: 1rem .5rem 0 0; border: 0; border-radius: 6px; background: #165fc5; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    #stop { background: #465367; }
+    #answer { min-height: 90px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; background: #f5f7fa; border-radius: 6px; }
+    #status { min-height: 1.5em; }
+    .usage { display: flex; gap: 1rem; flex-wrap: wrap; color: #465367; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>多模型问答</h1>
+  <form id="form">
+    <label for="provider">服务商</label><select id="provider" required></select>
+    <label for="model">模型</label><select id="model" required></select>
+    <label for="prompt">问题</label><textarea id="prompt" required placeholder="输入你的问题"></textarea>
+    <button id="submit" type="submit">提问</button><button id="stop" type="button" disabled>停止生成</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+  <h2>回答</h2><div id="answer" aria-live="polite"></div>
+  <h2>Token 消耗</h2>
+  <div class="usage">
+    <span>输入：<strong id="input_tokens">暂无数据</strong></span>
+    <span>输出：<strong id="output_tokens">暂无数据</strong></span>
+    <span>总计：<strong id="total_tokens">暂无数据</strong></span>
+  </div>
+</main>
+<script>
+  const form = document.querySelector('#form');
+  const provider = document.querySelector('#provider');
+  const model = document.querySelector('#model');
+  const prompt = document.querySelector('#prompt');
+  const answer = document.querySelector('#answer');
+  const status = document.querySelector('#status');
+  const submit = document.querySelector('#submit');
+  const stop = document.querySelector('#stop');
+  const usageFields = ['input_tokens', 'output_tokens', 'total_tokens'];
+  let catalog = {};
+  let source = null;
+  let pending = false;
+  let generation = 0;
+
+  function setBusy(busy) {
+    pending = busy;
+    submit.disabled = busy;
+    stop.disabled = !busy;
+    provider.disabled = busy;
+    model.disabled = busy;
+  }
+  function closeStream(message) {
+    if (source) { source.close(); source = null; }
+    setBusy(false);
+    status.textContent = message;
+  }
+  function refreshModels() {
+    model.replaceChildren();
+    for (const name of catalog[provider.value] || []) {
+      model.add(new Option(name, name));
+    }
+  }
+  provider.addEventListener('change', refreshModels);
+  stop.addEventListener('click', () => {
+    generation++;
+    closeStream('已停止');
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (pending || !prompt.value.trim()) return;
+    const current = ++generation;
+    answer.textContent = '';
+    for (const key of usageFields) document.getElementById(key).textContent = '暂无数据';
+    status.textContent = '正在连接…';
+    const body = { provider: provider.value, model: model.value, prompt: prompt.value.trim() };
+    setBusy(true);
+    try {
+      const response = await fetch('/api/questions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      if (current !== generation) return;
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(typeof error.detail === 'string' ? error.detail : '请求失败');
+      }
+      const { id } = await response.json();
+      if (current !== generation) return;
+      source = new EventSource(`/api/questions/${encodeURIComponent(id)}/stream`);
+      source.addEventListener('open', () => { status.textContent = '正在生成…'; });
+      source.addEventListener('delta', (event) => { answer.textContent += JSON.parse(event.data); });
+      source.addEventListener('usage', (event) => {
+        const usage = JSON.parse(event.data);
+        for (const key of usageFields) {
+          document.getElementById(key).textContent = usage[key] ?? '暂无数据';
+        }
+      });
+      source.addEventListener('done', () => closeStream('已完成'));
+      source.addEventListener('error', (event) => {
+        let message = '流式连接中断，请重试';
+        if (event instanceof MessageEvent && event.data) {
+          try { message = JSON.parse(event.data); } catch { /* retain generic error */ }
+        }
+        closeStream(message);
+      });
+    } catch (error) {
+      if (current === generation) closeStream(error.message || '请求失败');
+    }
+  });
+  async function init() {
+    try {
+      const response = await fetch('/api/models');
+      if (!response.ok) throw new Error('模型列表加载失败');
+      catalog = await response.json();
+      for (const name of Object.keys(catalog)) provider.add(new Option(name, name));
+      refreshModels();
+    } catch (error) { status.textContent = error.message; submit.disabled = true; }
+  }
+  init();
+</script>
+</body>
+</html>
