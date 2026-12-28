@@ -1,0 +1,12 @@
+[project]
+name = "llm-gateway"
+version = "0.1.0"
+description = "多厂商 LLM 网关：统一适配、Agent 循环与 SSE 流式响应"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+]
