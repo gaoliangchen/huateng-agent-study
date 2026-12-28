@@ -1,0 +1,91 @@
+# 网关配置示例：复制为 gateway.yaml 后按需修改
+# providers.adapter 对应 app/adapters 中注册的适配器名
+
+server:
+  host: 0.0.0.0
+  port: 8000
+  # 客户端访问网关使用的密钥
+  api_keys:
+    - sk-gateway-local
+
+providers:
+  openai:
+    adapter: openai
+    api_key: ${OPENAI_API_KEY}
+    base_url: https://api.openai.com/v1
+
+  azure:
+    adapter: azure_openai
+    api_key: ${AZURE_OPENAI_API_KEY}
+    base_url: https://your-resource.openai.azure.com
+    api_version: "2024-10-21"
+
+  anthropic:
+    adapter: anthropic
+    api_key: ${ANTHROPIC_API_KEY}
+
+  gemini:
+    adapter: gemini
+    api_key: ${GEMINI_API_KEY}
+
+  deepseek:
+    adapter: deepseek
+    api_key: ${DEEPSEEK_API_KEY}
+
+  qwen:
+    adapter: qwen          # 百炼 OpenAI 兼容模式
+    api_key: ${DASHSCOPE_API_KEY}
+
+  zhipu:
+    adapter: zhipu
+    api_key: ${ZHIPU_API_KEY}
+
+  moonshot:
+    adapter: moonshot
+    api_key: ${MOONSHOT_API_KEY}
+
+  ark:
+    adapter: ark           # 火山方舟（豆包）
+    api_key: ${ARK_API_KEY}
+
+  local:
+    adapter: ollama        # 本地 Ollama，无需 api_key
+    base_url: http://localhost:11434
+
+# 主模型不可用时按顺序切换的后备模型（都必须是上面已登记的模型名）
+fallbacks:
+  gpt-4o-mini: [deepseek-chat, qwen-plus]
+  claude-sonnet: [gemini-flash, qwen-plus]
+  gemini-flash: [qwen-plus]
+  deepseek-chat: [qwen-plus, glm-4]
+  qwen3-local: [qwen-plus]
+
+# 对外暴露的模型名 -> 厂商 + 上游真实模型 ID
+models:
+  - name: gpt-4o-mini
+    provider: openai
+    model: gpt-4o-mini
+  - name: claude-sonnet
+    provider: anthropic
+    model: claude-sonnet-4-20250514
+  - name: gemini-flash
+    provider: gemini
+    model: gemini-2.5-flash
+  - name: deepseek-chat
+    provider: deepseek
+    model: deepseek-chat
+  - name: qwen-plus
+    provider: qwen
+    model: qwen-plus
+  - name: glm-4
+    provider: zhipu
+    model: glm-4
+  - name: kimi
+    provider: moonshot
+    model: moonshot-v1-8k
+  - name: doubao
+    provider: ark
+    model: doubao-pro-32k
+  - name: qwen3-local
+    provider: local
+    model: qwen3:8b
