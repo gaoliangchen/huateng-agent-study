@@ -1,0 +1,20 @@
+# 本地调试配置：只登记 Ollama 本地模型，供 part2 的 Agent 通过网关做 Function Calling
+# 需要云端模型时，在 providers 下增加条目并在 models 里登记对外模型名即可
+
+server:
+  host: 127.0.0.1
+  port: 8000
+
+providers:
+  local:
+    adapter: ollama            # 走 Ollama 原生 /api/chat，tools 会原样透传
+    base_url: http://localhost:11434
+
+# 对外模型名 -> 厂商 + 上游真实模型 ID
+models:
+  - name: qwen3-local
+    provider: local
+    model: qwen3-vl:8b
+
+# 本地只有一个模型，不需要备用链
+fallbacks: {}

@@ -256,6 +256,9 @@ class BaseAdapter(ABC):
                 headers=self.headers(),
             ) as response:
                 if response.is_error:
+                    # 流式响应体还没读过，直接解析会抛 ResponseNotRead；
+                    # 先读出来，错误信息才能映射成 AdapterError 而不是断开连接。
+                    await response.aread()
                     raise upstream_error(response)
                 async for chunk in self.iter_stream(response, request):
                     yield chunk

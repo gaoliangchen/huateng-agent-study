@@ -256,14 +256,6 @@
     max-width: min(760px, 88%); white-space: pre-wrap; word-break: break-word;
   }
   .msg.user .bubble { background: rgba(67,217,208,0.09); border-color: rgba(67,217,208,0.22); }
-  .call-card {
-    margin-top: 9px; border: 1px solid rgba(139,141,248,0.26);
-    background: rgba(139,141,248,0.06); border-radius: 11px; padding: 10px 12px;
-    font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; line-height: 1.7;
-  }
-  .call-card .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .call-card .cid { color: var(--cyan); }
-  .call-card pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; color: #a9b6cf; max-height: 120px; overflow: auto; }
   .chat-input-row { display: flex; gap: 10px; margin-top: 14px; }
   .chat-input-row input {
     flex: 1; background: rgba(8,12,22,0.75); border: 1px solid var(--line-strong);
@@ -582,9 +574,12 @@ function renderConfig(config, tool) {
   setDot("dotSource", config.data_source === "fixture" ? "warn" : "ok");
 
   const llmOk = config.llm.configured;
-  $("statusLlm").textContent = llmOk ? "模型 · " + config.llm.model : "模型 · 未配置";
+  const backendLabel = config.llm.backend === "gateway" ? " · 网关" : "";
+  $("statusLlm").textContent = llmOk ? "模型 · " + config.llm.model + backendLabel : "模型 · 未配置";
   setDot("dotLlm", llmOk ? "ok" : "warn");
-  $("chatModel").textContent = llmOk ? config.llm.model : "未配置 LLM_API_KEY";
+  $("chatModel").textContent = llmOk
+    ? `${config.llm.model}${backendLabel} · ${config.llm.base_url}`
+    : "未配置 LLM_API_KEY";
   if (!llmOk) $("llmNotice").style.display = "block";
 
   if (tool) {
@@ -868,40 +863,76 @@ async function sendChat() {
   input.value = "";
   $("sendBtn").disabled = true;
   $("sendBtn").textContent = "思考中…";
+
+  const { textEl } = createStreamingBubble();
+  let lastWeather = null;
+  let traceData = null;
+  let auditData = null;
+
   try {
     const resp = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, stream: true }),
     });
-    const data = await resp.json();
-    if (!resp.ok) {
+    if (!resp.ok || !resp.body) {
+      const data = await resp.json().catch(() => ({}));
       const msg = data?.error?.message || "模型调用失败";
-      const hint = data?.hint ? `\n${data.hint}` : "";
-      appendMessage("ai", `${msg}${hint}`);
+      textEl.textContent = data?.hint ? `${msg}\n${data.hint}` : msg;
       return;
     }
-    const calls = (data.tool_calls || []).map((c) => `
-      <div class="call-card">
-        <div class="row"><span class="cid">${escapeHtml(c.tool_call_id)}</span>
-          <span>${escapeHtml(c.name)}</span>
-          <span class="status ${c.ok ? "ok" : "bad"}">${c.ok ? "OK" : (c.error?.code || "ERROR")}</span>
-          <span style="color:#5d6a85">${c.duration_ms}ms</span></div>
-        <pre>args: ${escapeHtml(c.arguments)}</pre>
-      </div>`).join("");
-    appendMessage("ai", `${data.answer || "（模型没有返回文本）"}${calls}`);
-    if (data.trace) renderTrace(data.trace, data.trace.trace_id);
-    if (data.audit) renderAudit(data.audit);
-    if (data.tool_calls?.length) {
-      const last = [...data.tool_calls].reverse().find((c) => c.ok);
-      if (last) renderWeather(last.result);
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        if (!frame.startsWith("data:")) continue;
+        const raw = frame.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        let evt;
+        try { evt = JSON.parse(raw); } catch { continue; }
+
+        if (evt.type === "delta") {
+          textEl.textContent += evt.text;
+          $("chatLog").scrollTop = $("chatLog").scrollHeight;
+        } else if (evt.type === "tool_call") {
+          // 对话气泡只展示模型文字；工具调用过程交给右侧 Trace / Audit
+          if (evt.ok && evt.result) lastWeather = evt.result;
+        } else if (evt.type === "error") {
+          textEl.textContent += `\n${evt.code}：${evt.message}`;
+        } else if (evt.type === "final") {
+          traceData = evt.trace || null;
+          auditData = evt.audit || null;
+          if (!textEl.textContent.trim()) textEl.textContent = "（模型没有返回文本）";
+        }
+      }
     }
   } catch (err) {
-    appendMessage("ai", "请求失败：" + err.message);
+    textEl.textContent += "\n请求失败：" + err.message;
   } finally {
     $("sendBtn").disabled = false;
     $("sendBtn").textContent = "发送";
+    if (traceData) renderTrace(traceData, traceData.trace_id);
+    if (auditData) renderAudit(auditData);
+    if (lastWeather) renderWeather(lastWeather);
   }
+}
+
+function createStreamingBubble() {
+  const wrap = document.createElement("div");
+  wrap.className = "msg";
+  wrap.innerHTML = `<div class="avatar">AI</div>
+    <div class="bubble"><span class="stream-text"></span></div>`;
+  $("chatLog").appendChild(wrap);
+  $("chatLog").scrollTop = $("chatLog").scrollHeight;
+  return { textEl: wrap.querySelector(".stream-text") };
 }
 
 function appendMessage(role, html) {
