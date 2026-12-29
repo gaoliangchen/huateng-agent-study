@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from weather_agent.agent_loop import AgentLoop, LLMNotConfigured, LLMSettings  # noqa: E402
 from weather_agent.contracts import build_context  # noqa: E402
 from weather_agent.data_source import WeatherService  # noqa: E402
+from weather_agent.llm_client import GatewayChatClient  # noqa: E402
 from weather_agent.runtime import ToolRegistry, ToolRuntime  # noqa: E402
 from weather_agent.weather_tool import WEATHER_TOOL, configure_weather_service  # noqa: E402
 
@@ -120,6 +121,20 @@ def test_loop_reports_invalid_arguments_back_to_model():
 
 def test_loop_requires_configuration():
     registry, runtime, _ = _stack()
-    loop = AgentLoop(runtime, registry, LLMSettings("http://fake", None, "fake-model"))
+    # 直连模式必须有 api_key；网关模式的本地 Ollama 不需要密钥
+    loop = AgentLoop(
+        runtime, registry, LLMSettings("http://fake", None, "fake-model", backend="direct")
+    )
     with pytest.raises(LLMNotConfigured):
         asyncio.run(loop.run("上海天气", build_context("tester", "viewer", "tr_cfg")))
+
+
+def test_gateway_mode_needs_no_api_key():
+    registry, runtime, _ = _stack()
+    loop = AgentLoop(
+        runtime,
+        registry,
+        LLMSettings("http://127.0.0.1:8000/v1", None, "qwen3-local", backend="gateway"),
+    )
+    assert loop.settings.configured is True
+    assert isinstance(loop.backend, GatewayChatClient)

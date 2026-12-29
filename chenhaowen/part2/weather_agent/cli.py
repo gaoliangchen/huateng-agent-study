@@ -167,19 +167,35 @@ def cmd_chat(args: argparse.Namespace) -> int:
     trace_id = f"tr_chat_{uuid.uuid4().hex[:8]}"
     if not loop.settings.configured:
         print("未配置模型凭据（LLM_API_KEY）。可以用 `call` 子命令做确定性验收。")
-        print("DeepSeek：export LLM_API_KEY=sk-xxx")
-        print("本地 Ollama：export LLM_BASE_URL=http://localhost:11434/v1 LLM_MODEL=qwen2.5:7b")
+        print("网关模式：先启动 part1 gateway 并设置 LLM_MODEL=qwen3-local")
+        print("直连模式：export LLM_BACKEND=direct LLM_API_KEY=sk-xxx")
         return 2
+
+    async def consume() -> None:
+        async for event in loop.stream(args.message, _ctx(args.role, trace_id)):
+            kind = event["type"]
+            if kind == "delta":
+                print(event["text"], end="", flush=True)
+            elif kind == "tool_call":
+                print(
+                    f"\n  [tool_call] {event['tool_call_id']} {event['name']} "
+                    f"ok={event['ok']} {event['duration_ms']}ms",
+                    flush=True,
+                )
+            elif kind == "error":
+                print(f"\n模型错误 {event['code']}：{event['message']}")
+            elif kind == "final":
+                print()
+                print(
+                    f"（{event['turns']} 轮 · {event['usage'].get('total_tokens', 0)} tokens · "
+                    f"trace {event['trace_id']}）"
+                )
+
     try:
-        run = asyncio.run(loop.run(args.message, _ctx(args.role, trace_id)))
+        asyncio.run(consume())
     except LLMNotConfigured as exc:
         print(f"模型未配置：{exc}")
         return 2
-    print(f"模型：{run.model}  轮次：{run.turns}  trace_id：{run.trace_id}")
-    for item in run.tool_calls:
-        print(f"  tool_call {item.tool_call_id} {item.name} ok={item.ok} {item.duration_ms}ms")
-    print("-" * 72)
-    print(run.answer)
     _print_trace(traces, trace_id)
     return 0
 

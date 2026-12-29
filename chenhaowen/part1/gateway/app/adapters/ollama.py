@@ -49,6 +49,35 @@ def _usage(data: dict[str, Any]) -> Usage | None:
     return None
 
 
+def _messages(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把 OpenAI 形态的 tool_calls 转成 Ollama 原生形态。
+
+    OpenAI 协议里 `function.arguments` 是 JSON 字符串，而 Ollama 的 /api/chat
+    要求它是对象；多轮工具调用把 assistant 消息回传时，字符串会直接 400。
+    """
+
+    normalized: list[dict[str, Any]] = []
+    for message in messages:
+        item = dict(message)
+        calls = item.get("tool_calls")
+        if calls:
+            rewritten = []
+            for call in calls:
+                entry = dict(call)
+                function = dict(entry.get("function") or {})
+                arguments = function.get("arguments")
+                if isinstance(arguments, str):
+                    try:
+                        function["arguments"] = json.loads(arguments or "{}")
+                    except json.JSONDecodeError:
+                        function["arguments"] = {}
+                entry["function"] = function
+                rewritten.append(entry)
+            item["tool_calls"] = rewritten
+        normalized.append(item)
+    return normalized
+
+
 class OllamaAdapter(BaseAdapter):
     """本地服务默认不鉴权；temperature、max_tokens 分别对应 options 里的两个字段。"""
 
@@ -59,7 +88,7 @@ class OllamaAdapter(BaseAdapter):
     def payload(self, request: ChatRequest) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": request.model,
-            "messages": list(request.messages),
+            "messages": _messages(request.messages),
             "stream": request.stream,
         }
         options: dict[str, Any] = {}
@@ -98,6 +127,9 @@ class OllamaAdapter(BaseAdapter):
             if data.get("error"):
                 raise AdapterError(502, "upstream_error", "上游流式响应失败")
             message = data.get("message") or {}
+            # 思维链单独成帧；不转发会让客户端在长思考期间收不到任何数据而超时。
+            if message.get("thinking"):
+                yield StreamChunk(kind="reasoning", data=message["thinking"])
             if message.get("content"):
                 yield StreamChunk(kind="content", data=message["content"])
             for call in _tool_calls(message.get("tool_calls") or ()):

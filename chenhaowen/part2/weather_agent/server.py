@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from .agent_loop import AgentLoop, LLMNotConfigured, LLMSettings
 from .contracts import ToolCall, build_context
@@ -69,6 +70,7 @@ def create_app() -> FastAPI:
         return {
             "llm": {
                 "configured": settings.configured,
+                "backend": settings.backend,
                 "model": settings.model,
                 "base_url": settings.base_url,
             },
@@ -118,17 +120,48 @@ def create_app() -> FastAPI:
         return JSONResponse(body, status_code=200 if result.ok else 422)
 
     @app.post("/api/chat")
-    async def chat(payload: dict[str, Any] = Body(...)) -> JSONResponse:
+    async def chat(payload: dict[str, Any] = Body(...)):
         message = str(payload.get("message") or "").strip()
         if not message:
             raise HTTPException(status_code=400, detail="message 不能为空")
         trace_id = _new_trace_id()
+        stream_mode = bool(payload.get("stream", True))
         ctx = build_context(
             str(payload.get("user_id") or "web-guest"),
             str(payload.get("role") or "viewer"),
             trace_id,
             source="model",
         )
+
+        if stream_mode:
+            async def events() -> AsyncIterator[str]:
+                """SSE：模型增量边收边发；工具执行完成后再下发 tool_call 事件。"""
+                try:
+                    async for event in loop.stream(message, ctx):
+                        if event["type"] == "final":
+                            event["trace"] = traces.get(trace_id)
+                            event["audit"] = audit.recent(10)
+                        yield _sse(event)
+                except LLMNotConfigured as exc:
+                    yield _sse(
+                        {"type": "error", "code": "LLM_NOT_CONFIGURED", "message": str(exc)}
+                    )
+                except Exception as exc:  # noqa: BLE001 - 流已开始，只能发错误事件
+                    yield _sse(
+                        {
+                            "type": "error",
+                            "code": "LLM_REQUEST_FAILED",
+                            "message": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(
+                events(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+
         try:
             run = await loop.run(message, ctx)
         except LLMNotConfigured as exc:
@@ -172,6 +205,11 @@ def _data_source_mode() -> str:
     import os
 
     return os.getenv("WEATHER_SOURCE", "auto")
+
+
+def _sse(payload: dict[str, Any]) -> str:
+    """一条 SSE 帧；ensure_ascii=False 让中文原样下发。"""
+    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
 
 def _new_trace_id() -> str:
